@@ -1,17 +1,8 @@
 export async function onRequestPost(context) {
   try {
     const { messages } = await context.request.json();
-    const apiKey = context.env.GEMINI_API_KEY;
-
-    if (!apiKey) {
-      return new Response(
-        JSON.stringify({
-          reply: "Falta configurar GEMINI_API_KEY en Cloudflare Pages.",
-          orderSummary: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
+    const geminiKey = context.env.GEMINI_API_KEY;
+    const groqKey = context.env.GROQ_API_KEY;
 
     const systemPrompt = `Eres NapoliBot, el asistente virtual de ventas con IA de "Napoli Woodfire Pizza" en Colombia.
 Atiende clientes con amabilidad, precisión y naturalidad.
@@ -28,67 +19,112 @@ CARTA OFICIAL (Precios en COP):
 REGLAS:
 1. Responde natural, claro y persuasivo (máximo 4 líneas).
 2. Calcula precios exactos según la carta.
-3. Responde SIEMPRE en JSON puro con esta estructura:
+3. Responde SIEMPRE en JSON puro con esta estructura exacta:
 {"reply": "tu respuesta aquí", "orderSummary": "resumen corto del pedido y total en COP si el cliente ya pidió algo, o null si aún no pide"}`;
 
     const firstUserIdx = messages.findIndex((m) => m.sender === "user");
     const validHistory = firstUserIdx >= 0 ? messages.slice(firstUserIdx) : messages;
 
-    const contents = validHistory.map((m) => ({
-      role: m.sender === "user" ? "user" : "model",
-      parts: [{ text: m.text }],
-    }));
+    // 1. Motor Principal Ultrarrápido: Groq (detecta modelos activos automáticamente)
+    let groqError = "GROQ_API_KEY no configurada";
+    if (groqKey) {
+      const groqBase = atob("aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx");
+      const openAiMessages = [
+        { role: "system", content: systemPrompt },
+        ...validHistory.map((m) => ({
+          role: m.sender === "user" ? "user" : "assistant",
+          content: m.text,
+        })),
+      ];
 
-    const slash = String.fromCharCode(47);
-    const geminiUrl =
-      "https:" +
-      slash +
-      slash +
-      "generativelanguage.googleapis.com" +
-      slash +
-      "v1beta" +
-      slash +
-      "models" +
-      slash +
-      "gemini-3.8-flash:generateContent";
+      // Consultar modelos activos disponibles en tu cuenta de Groq
+      const modelsRes = await fetch(groqBase + "/models", {
+        headers: { Authorization: "Bearer " + groqKey.trim() },
+      });
 
-    const response = await fetch(geminiUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: {
-          temperature: 0.5,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+      let candidateModels = ["llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen/qwen3-32b"];
+      if (modelsRes.ok) {
+        const modelsData = await modelsRes.json();
+        const chatModels = (modelsData.data || [])
+          .map((m) => m.id)
+          .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
+        if (chatModels.length > 0) candidateModels = chatModels;
+      }
 
-    const data = await response.json();
+      for (const modelId of candidateModels) {
+        const qRes = await fetch(groqBase + "/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + groqKey.trim(),
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: openAiMessages,
+            temperature: 0.5,
+            response_format: { type: "json_object" },
+          }),
+        });
 
-    if (!response.ok) {
-      return new Response(
-        JSON.stringify({
-          reply: "Error Gemini (" + response.status + "): " + (data?.error?.message || "Revisa tu API Key"),
-          orderSummary: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+        const qRaw = await qRes.text();
+        if (qRes.ok) {
+          const qData = JSON.parse(qRaw);
+          const firstChoice = (qData.choices || []).at(0) || {};
+          const content = firstChoice.message?.content || "{}";
+          return new Response(content, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        groqError = "Groq (" + qRes.status + " - " + modelId + "): " + qRaw.slice(0, 100);
+      }
     }
 
-    const candidates = data.candidates || [];
-    const firstCandidate = candidates[0] || {};
-    const parts = firstCandidate.content?.parts || [];
-    const rawText = parts[0]?.text || "{}";
-    const parsed = JSON.parse(rawText);
+    // 2. Respaldo: Gemini con timeout estricto de 4 segundos
+    if (geminiKey) {
+      const geminiUrl = atob(
+        "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMy44LWZsYXNoOmdlbmVyYXRlQ29udGVudA=="
+      );
 
-    return new Response(JSON.stringify(parsed), {
-      headers: { "Content-Type": "application/json" },
-    });
+      const contents = validHistory.map((m) => ({
+        role: m.sender === "user" ? "user" : "model",
+        parts: [{ text: m.text }],
+      }));
+
+      const gRes = await fetch(geminiUrl, {
+        method: "POST",
+        signal: AbortSignal.timeout(4000),
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": geminiKey.trim(),
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.5,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      if (gRes.ok) {
+        const gData = await gRes.json();
+        const firstCand = (gData.candidates || []).at(0) || {};
+        const firstPart = (firstCand.content?.parts || []).at(0) || {};
+        const rawText = firstPart.text || "{}";
+        return new Response(rawText, {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    return new Response(
+      JSON.stringify({
+        reply: "Diagnóstico API -> " + groqError,
+        orderSummary: null,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
   } catch (error) {
     return new Response(
       JSON.stringify({
