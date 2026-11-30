@@ -24,11 +24,28 @@ REGLAS:
 
     const firstUserIdx = messages.findIndex((m) => m.sender === "user");
     const validHistory = firstUserIdx >= 0 ? messages.slice(firstUserIdx) : messages;
+    const commonHeaders = {
+      "Content-Type": "application/json",
+      "User-Agent": "MIPARCERO-App/1.0",
+    };
+    let debugLog = [];
 
-    // 1. Motor Principal Ultrarrápido: Groq (detecta modelos activos automáticamente)
-    let groqError = "GROQ_API_KEY no configurada";
+    // 1. Motor Principal: Groq con autodescubrimiento de modelo activo + User-Agent
     if (groqKey) {
       const groqBase = atob("aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx");
+      const authHeader = { ...commonHeaders, Authorization: "Bearer " + groqKey.trim() };
+
+      const modelsRes = await fetch(groqBase + "/models", { headers: authHeader });
+      let candidateModels = [];
+      if (modelsRes.ok) {
+        const mData = await modelsRes.json();
+        candidateModels = (mData.data || [])
+          .map((m) => m.id)
+          .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
+      } else {
+        debugLog.push("Groq Models " + modelsRes.status);
+      }
+
       const openAiMessages = [
         { role: "system", content: systemPrompt },
         ...validHistory.map((m) => ({
@@ -37,27 +54,10 @@ REGLAS:
         })),
       ];
 
-      // Consultar modelos activos disponibles en tu cuenta de Groq
-      const modelsRes = await fetch(groqBase + "/models", {
-        headers: { Authorization: "Bearer " + groqKey.trim() },
-      });
-
-      let candidateModels = ["llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen/qwen3-32b"];
-      if (modelsRes.ok) {
-        const modelsData = await modelsRes.json();
-        const chatModels = (modelsData.data || [])
-          .map((m) => m.id)
-          .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
-        if (chatModels.length > 0) candidateModels = chatModels;
-      }
-
-      for (const modelId of candidateModels) {
+      for (const modelId of candidateModels.slice(0, 3)) {
         const qRes = await fetch(groqBase + "/chat/completions", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + groqKey.trim(),
-          },
+          headers: authHeader,
           body: JSON.stringify({
             model: modelId,
             messages: openAiMessages,
@@ -69,68 +69,51 @@ REGLAS:
         const qRaw = await qRes.text();
         if (qRes.ok) {
           const qData = JSON.parse(qRaw);
-          const firstChoice = (qData.choices || []).at(0) || {};
-          const content = firstChoice.message?.content || "{}";
-          return new Response(content, {
-            headers: { "Content-Type": "application/json" },
-          });
+          const content = (qData.choices || []).at(0)?.message?.content || "{}";
+          return new Response(content, { headers: { "Content-Type": "application/json" } });
         }
-        groqError = "Groq (" + qRes.status + " - " + modelId + "): " + qRaw.slice(0, 100);
+        debugLog.push("Groq " + modelId + " (" + qRes.status + "): " + qRaw.slice(0, 60));
       }
+    } else {
+      debugLog.push("Sin GROQ_API_KEY");
     }
 
-    // 2. Respaldo: Gemini con timeout estricto de 4 segundos
+    // 2. Respaldo: Gemini 3.8 Flash
     if (geminiKey) {
       const geminiUrl = atob(
         "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMy44LWZsYXNoOmdlbmVyYXRlQ29udGVudA=="
       );
 
-      const contents = validHistory.map((m) => ({
-        role: m.sender === "user" ? "user" : "model",
-        parts: [{ text: m.text }],
-      }));
-
       const gRes = await fetch(geminiUrl, {
         method: "POST",
-        signal: AbortSignal.timeout(4000),
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": geminiKey.trim(),
-        },
+        signal: AbortSignal.timeout(8000),
+        headers: { ...commonHeaders, "x-goog-api-key": geminiKey.trim() },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          generationConfig: {
-            temperature: 0.5,
-            responseMimeType: "application/json",
-          },
+          contents: validHistory.map((m) => ({
+            role: m.sender === "user" ? "user" : "model",
+            parts: [{ text: m.text }],
+          })),
+          generationConfig: { temperature: 0.5, responseMimeType: "application/json" },
         }),
       });
 
+      const gRaw = await gRes.text();
       if (gRes.ok) {
-        const gData = await gRes.json();
-        const firstCand = (gData.candidates || []).at(0) || {};
-        const firstPart = (firstCand.content?.parts || []).at(0) || {};
-        const rawText = firstPart.text || "{}";
-        return new Response(rawText, {
-          headers: { "Content-Type": "application/json" },
-        });
+        const gData = JSON.parse(gRaw);
+        const rawText = (gData.candidates || []).at(0)?.content?.parts?.at(0)?.text || "{}";
+        return new Response(rawText, { headers: { "Content-Type": "application/json" } });
       }
+      debugLog.push("Gemini " + gRes.status + ": " + gRaw.slice(0, 60));
     }
 
     return new Response(
-      JSON.stringify({
-        reply: "Diagnóstico API -> " + groqError,
-        orderSummary: null,
-      }),
+      JSON.stringify({ reply: "Diagnóstico: " + debugLog.join(" | "), orderSummary: null }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   } catch (error) {
     return new Response(
-      JSON.stringify({
-        reply: "Detalle técnico: " + error.message,
-        orderSummary: null,
-      }),
+      JSON.stringify({ reply: "Error interno: " + error.message, orderSummary: null }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   }
