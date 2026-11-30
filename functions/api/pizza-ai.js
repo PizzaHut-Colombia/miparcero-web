@@ -26,7 +26,7 @@ REGLAS:
     const validHistory = firstUserIdx >= 0 ? messages.slice(firstUserIdx) : messages;
     const commonHeaders = {
       "Content-Type": "application/json",
-      "User-Agent": "MIPARCERO-App/1.0",
+      "User-Agent": "MIPARCERO-App/1.1",
     };
     let debugLog = [];
 
