@@ -8,6 +8,7 @@ const demoRoutes = {
   "demo-1": "/demo/catalogo",
   "demo-2": "/demo/asistente",
   "demo-3": "/demo/crm",
+  "demo-4": "/demo/cotizador",
 };
 
 export default function DemoSection() {
