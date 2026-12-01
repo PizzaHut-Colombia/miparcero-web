@@ -3,13 +3,11 @@ export const businessRubros = {
     id: "pizzeria",
     label: "Pizzería & Restaurante",
     shopName: "Napoli Woodfire Pizza",
-    botName: "NapoliBot IA",
-    welcome:
-      "¡Hola! Soy NapoliBot de Napoli Woodfire Pizza 🍕. Dime qué pizza o promo quieres pedir hoy y tu dirección para enviarlo a cocina.",
+    welcome: "¡Hola! Bienvenido a Napoli Woodfire Pizza 🍕. ¿Qué te provoca pedir hoy?",
     quickPrompts: [
       "Ver menú y precios",
-      "Quiero 1 Pizza Familiar Pepperoni para Cra 5 # 12-30",
-      "Promo 2 medianas + gaseosa a domicilio Calle 8 # 4-15",
+      "Quiero 1 Pizza Familiar Pepperoni a domicilio",
+      "Promo 2 medianas + gaseosa",
     ],
     initialOrders: [
       {
@@ -21,27 +19,16 @@ export const businessRubros = {
         status: "En proceso",
         time: "Hace 6 min",
       },
-      {
-        id: "ORD-103",
-        customer: "Carlos Mendoza",
-        items: "Promo 2 Pizzas Medianas + Gaseosa 1.5L",
-        address: "Calle 10 # 3-45, Villa del Río",
-        total: 62000,
-        status: "Enviado",
-        time: "Hace 18 min",
-      },
     ],
   },
   ferreteria: {
     id: "ferreteria",
     label: "Ferretería / Tienda",
     shopName: "Ferretería El Constructor",
-    botName: "Asistente Constructor IA",
-    welcome:
-      "¡Hola! Soy el asistente de Ferretería El Constructor 🛠️. Consulta materiales, precios o pide envío a obra.",
+    welcome: "¡Hola! Bienvenido a Ferretería El Constructor 🛠️. ¿Qué materiales necesitas hoy?",
     quickPrompts: [
-      "¿Cuánto valen 5 bultos de cemento y 1 galón de pintura?",
-      "Pedir 3 bultos de cemento a Calle 4 # 9-10",
+      "Cotizar 5 bultos de cemento",
+      "Pedir envío a obra",
     ],
     initialOrders: [
       {
@@ -59,12 +46,10 @@ export const businessRubros = {
     id: "consultorio",
     label: "Consultorio / Servicios",
     shopName: "Clínica Dental Sonrisa",
-    botName: "Asistente Citas IA",
-    welcome:
-      "¡Hola! Soy el asistente de Clínica Dental Sonrisa 🦷. Puedo informarte tarifas o agendar tu cita.",
+    welcome: "¡Hola! Bienvenido a Clínica Dental Sonrisa 🦷. ¿En qué podemos ayudarte?",
     quickPrompts: [
-      "¿Qué precio tiene una limpieza dental?",
-      "Quiero agendar valoración mañana 10am, soy Andrés",
+      "Precios de limpieza dental",
+      "Agendar valoración",
     ],
     initialOrders: [
       {

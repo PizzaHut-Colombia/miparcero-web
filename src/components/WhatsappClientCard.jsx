@@ -59,6 +59,11 @@ export default function WhatsappClientCard({
                 }`}
               >
                 <p className="whitespace-pre-line">{m.text}</p>
+                {m.tokenStats && (
+  <div className="mt-1.5 border-t border-zinc-700/60 pt-1 text-[10px] text-emerald-400/90">
+    ⚡ {m.tokenStats.provider} • {m.tokenStats.total} tokens ({m.tokenStats.prompt} entrada / {m.tokenStats.completion} salida)
+  </div>
+)}
                 <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-zinc-400">
                   <span>{m.time || "Ahora"}</span>
                   {isUser && <CheckCheck className="h-3 w-3 text-sky-400" />}

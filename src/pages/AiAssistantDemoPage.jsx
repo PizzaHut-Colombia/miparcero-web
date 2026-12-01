@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Layers } from "lucide-react";
+import { ArrowLeft, Layers, FileText } from "lucide-react";
 import { businessRubros, statusCustomerNotifications } from "../data/pizzaBotData";
+import defaultKnowledgeText from "../knowledge/napoliBase.txt?raw";
 import WhatsappClientCard from "../components/WhatsappClientCard";
 import BusinessOrdersCard from "../components/BusinessOrdersCard";
+import KnowledgeEditorModal from "../components/KnowledgeEditorModal";
 
 export default function AiAssistantDemoPage() {
   const [selectedRubro, setSelectedRubro] = useState("pizzeria");
@@ -14,6 +16,22 @@ export default function AiAssistantDemoPage() {
   ]);
   const [orders, setOrders] = useState(rubroData.initialOrders);
   const [isLoading, setIsLoading] = useState(false);
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [customKnowledge, setCustomKnowledge] = useState(() => {
+    return localStorage.getItem("miparcero_ai_knowledge_v2") || defaultKnowledgeText;
+  });
+
+  const handleSaveKnowledge = (newText) => {
+    setCustomKnowledge(newText);
+    localStorage.setItem("miparcero_ai_knowledge_v2", newText);
+  };
+
+  const handleResetKnowledge = () => {
+    localStorage.removeItem("miparcero_ai_knowledge_v2");
+    setCustomKnowledge(defaultKnowledgeText);
+    return defaultKnowledgeText;
+  };
 
   const handleChangeRubro = (rubroKey) => {
     const next = businessRubros[rubroKey];
@@ -41,7 +59,10 @@ export default function AiAssistantDemoPage() {
         fetch("/api/pizza-ai", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messages: updatedMessages, rubro: selectedRubro }),
+          body: JSON.stringify({
+            messages: updatedMessages,
+            customKnowledge,
+          }),
         }),
         new Promise((resolve) => setTimeout(resolve, 1400)),
       ]);
@@ -50,7 +71,7 @@ export default function AiAssistantDemoPage() {
 
       setMessages((prev) => [
         ...prev,
-        { id: Date.now() + 1, sender: "bot", text: data.reply, time: getNowTime() },
+        { id: Date.now() + 1, sender: "bot", text: data.reply, time: getNowTime(), tokenStats: data.tokenStats },
       ]);
 
       if (data.confirmedOrder && data.confirmedOrder.items) {
@@ -117,9 +138,16 @@ export default function AiAssistantDemoPage() {
             </h1>
           </div>
 
-          {/* Selector breve de rubro */}
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25"
+            >
+              <FileText className="h-3.5 w-3.5" /> Cerebro IA (.TXT)
+            </button>
+
+            <span className="ml-1 inline-flex items-center gap-1 text-xs text-zinc-400">
               <Layers className="h-3.5 w-3.5 text-violet-400" /> Rubro:
             </span>
             {Object.values(businessRubros).map((r) => (
@@ -139,7 +167,6 @@ export default function AiAssistantDemoPage() {
           </div>
         </div>
 
-        {/* Dos tarjetas lado a lado */}
         <div className="mt-6 grid gap-6 lg:grid-cols-2">
           <WhatsappClientCard
             rubroData={rubroData}
@@ -154,6 +181,14 @@ export default function AiAssistantDemoPage() {
           />
         </div>
       </div>
+
+      <KnowledgeEditorModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        knowledgeText={customKnowledge}
+        onSaveKnowledge={handleSaveKnowledge}
+        onResetDefault={handleResetKnowledge}
+      />
     </div>
   );
 }

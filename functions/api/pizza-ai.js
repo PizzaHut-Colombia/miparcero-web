@@ -1,115 +1,160 @@
+import defaultKnowledge from "../../src/knowledge/napoliBase.txt?raw";
+
 export async function onRequestPost(context) {
   try {
-    const { messages, rubro = "pizzeria" } = await context.request.json();
+    const { messages, customKnowledge } = await context.request.json();
     const geminiKey = context.env.GEMINI_API_KEY;
     const groqKey = context.env.GROQ_API_KEY;
 
-    const catalogs = {
-      pizzeria: `Negocio: "Napoli Woodfire Pizza" (Colombia, precios en COP).
-Carta: Pepperoni Crunch (Mediana $32.000 | Familiar $46.000), Hawaiana Caramelizada (Mediana $30.000 | Familiar $44.000), Carnes Maduradas (Mediana $36.000 | Familiar $52.000), 4 Quesos (Mediana $33.000 | Familiar $47.000). Gaseosa 1.5L ($7.000), Limonada Coco ($9.500). Promo 2 Medianas + Gaseosa ($58.000). Domicilio $4.000.`,
-      ferreteria: `Negocio: "Ferretería El Constructor" (Colombia, precios en COP).
-Catálogo: Bulto Cemento Gris 50kg ($32.000), Galón Pintura Vinilo Blanco ($48.000), Taladro Percutor ($185.000), Caja Tornillos Drywall ($14.000). Domicilio urbano $8.000.`,
-      consultorio: `Negocio: "Clínica Dental Sonrisa" (Colombia, precios en COP).
-Servicios: Valoración + Limpieza Ultrasónica ($95.000), Blanqueamiento LED ($280.000), Resina Estética ($110.000). Horario 8am a 6pm.`,
-    };
+    const businessManual = (customKnowledge && customKnowledge.trim()) || defaultKnowledge;
 
-    const systemPrompt = `Eres un asistente virtual comercial con IA en WhatsApp.
-${catalogs[rubro] || catalogs.pizzeria}
+    const systemPrompt = `${businessManual}
 
-REGLAS ESTRICTAS:
-1. Responde natural, amable y breve (máximo 3 líneas).
-2. Si el cliente pide un producto o cita, calcula el total exacto en COP (incluyendo domicilio si aplica). Si no dio dirección, pídela amablemente o asume "Por confirmar en WhatsApp".
-3. Devuelve SIEMPRE JSON puro con esta estructura exacta:
-{
-  "reply": "respuesta para el chat de WhatsApp",
-  "confirmedOrder": null o {
-    "customer": "Nombre del cliente o Cliente WhatsApp",
-    "items": "resumen corto de lo pedido",
-    "address": "dirección o modalidad",
-    "total": 48000
-  }
-}
-IMPORTANTE: Llena "confirmedOrder" como objeto con número entero en "total" tan pronto como el cliente exprese intención clara de pedir o agendar algo.`;
+REGLAS DE CONTROL Y REGISTRO:
+1. NUNCA aceptes ni registres productos o tamaños que no estén en la carta oficial. Si piden algo fuera de carta, sugiere la opción más parecida de la carta con su precio.
+2. Mantén una conversación natural, clara y completa en español de Colombia. Haz una sola pregunta por turno.
+3. ÚNICAMENTE cuando el cliente haya elegido productos REALES de la carta y confirmado su pedido o dirección, agrega al final en una línea aparte:
+||ORDEN:{"customer":"Nombre o Cliente WhatsApp","items":"productos reales de la carta","address":"dirección o Por confirmar","total":58000}||`;
 
     const firstUserIdx = messages.findIndex((m) => m.sender === "user");
-    const validHistory = firstUserIdx >= 0 ? messages.slice(firstUserIdx) : messages;
+    const validHistory = (firstUserIdx >= 0 ? messages.slice(firstUserIdx) : messages).slice(-10);
     const commonHeaders = {
       "Content-Type": "application/json",
       "User-Agent": "MIPARCERO-App/1.0",
     };
 
+    let fullText = "";
+    let tokenStats = null;
+
+    // 1. Intentar Groq con protección ante microcortes de red
     if (groqKey) {
-      const groqBase = atob("aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx");
-      const authHeader = { ...commonHeaders, Authorization: "Bearer " + groqKey.trim() };
+      try {
+        const groqBase = atob("aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx");
+        const authHeader = { ...commonHeaders, Authorization: "Bearer " + groqKey.trim() };
 
-      const modelsRes = await fetch(groqBase + "/models", { headers: authHeader });
-      if (modelsRes.ok) {
-        const mData = await modelsRes.json();
-        const candidateModels = (mData.data || [])
-          .map((m) => m.id)
-          .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
+        const modelsRes = await fetch(groqBase + "/models", {
+          headers: authHeader,
+          signal: AbortSignal.timeout(5000),
+        });
 
-        const openAiMessages = [
-          { role: "system", content: systemPrompt },
-          ...validHistory.map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
-          })),
-        ];
+        if (modelsRes.ok) {
+          const mData = await modelsRes.json();
+          const allIds = (mData.data || [])
+            .map((m) => m.id)
+            .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
 
-        for (const modelId of candidateModels.slice(0, 3)) {
-          const qRes = await fetch(groqBase + "/chat/completions", {
-            method: "POST",
-            headers: authHeader,
-            body: JSON.stringify({
-              model: modelId,
-              messages: openAiMessages,
-              temperature: 0.4,
-              response_format: { type: "json_object" },
-            }),
-          });
+          const sortedModels = [
+            ...allIds.filter((id) => id.includes("70b") || id.includes("32b") || id.includes("20b")),
+            ...allIds.filter((id) => !id.includes("70b") && !id.includes("32b") && !id.includes("20b")),
+          ];
 
-          if (qRes.ok) {
-            const qData = await qRes.json();
-            const content = (qData.choices || []).at(0)?.message?.content || "{}";
-            return new Response(content, { headers: { "Content-Type": "application/json" } });
+          const openAiMessages = [
+            { role: "system", content: systemPrompt },
+            ...validHistory.map((m) => ({
+              role: m.sender === "user" ? "user" : "assistant",
+              content: m.text,
+            })),
+          ];
+
+          for (const modelId of sortedModels.slice(0, 2)) {
+            const qRes = await fetch(groqBase + "/chat/completions", {
+              method: "POST",
+              signal: AbortSignal.timeout(7000),
+              headers: authHeader,
+              body: JSON.stringify({
+                model: modelId,
+                messages: openAiMessages,
+                temperature: 0.55,
+                max_tokens: 750,
+              }),
+            });
+
+            if (qRes.ok) {
+              const qData = await qRes.json();
+              fullText = (qData.choices || []).at(0)?.message?.content || "";
+              const u = qData.usage || {};
+              tokenStats = {
+                provider: "Groq (" + modelId.split("/").pop() + ")",
+                prompt: u.prompt_tokens || 0,
+                completion: u.completion_tokens || 0,
+                total: u.total_tokens || 0,
+              };
+              break;
+            }
           }
         }
+      } catch {
+        // Si Groq sufre microcorte TLS o timeout, pasa silenciosamente a Gemini
       }
     }
 
-    if (geminiKey) {
-      const geminiUrl = atob(
-        "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMy44LWZsYXNoOmdlbmVyYXRlQ29udGVudA=="
-      );
-      const gRes = await fetch(geminiUrl, {
-        method: "POST",
-        signal: AbortSignal.timeout(8000),
-        headers: { ...commonHeaders, "x-goog-api-key": geminiKey.trim() },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: validHistory.map((m) => ({
-            role: m.sender === "user" ? "user" : "model",
-            parts: [{ text: m.text }],
-          })),
-          generationConfig: { temperature: 0.4, responseMimeType: "application/json" },
-        }),
-      });
+    // 2. Respaldo Gemini 3.8 Flash
+    if (!fullText && geminiKey) {
+      try {
+        const geminiUrl = atob(
+          "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMy44LWZsYXNoOmdlbmVyYXRlQ29udGVudA=="
+        );
+        const gRes = await fetch(geminiUrl, {
+          method: "POST",
+          signal: AbortSignal.timeout(9000),
+          headers: { ...commonHeaders, "x-goog-api-key": geminiKey.trim() },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: validHistory.map((m) => ({
+              role: m.sender === "user" ? "user" : "model",
+              parts: [{ text: m.text }],
+            })),
+            generationConfig: { temperature: 0.55, maxOutputTokens: 750 },
+          }),
+        });
 
-      if (gRes.ok) {
-        const gData = await gRes.json();
-        const rawText = (gData.candidates || []).at(0)?.content?.parts?.at(0)?.text || "{}";
-        return new Response(rawText, { headers: { "Content-Type": "application/json" } });
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          fullText = (gData.candidates || []).at(0)?.content?.parts?.at(0)?.text || "";
+          const u = gData.usageMetadata || {};
+          tokenStats = {
+            provider: "Gemini 3.8",
+            prompt: u.promptTokenCount || 0,
+            completion: u.candidatesTokenCount || 0,
+            total: u.totalTokenCount || 0,
+          };
+        }
+      } catch {
+        // Continúa al mensaje amable si ambos fallan por red
+      }
+    }
+
+    if (!fullText) {
+      return new Response(
+        JSON.stringify({
+          reply: "¡Hola! Tuve un microcorte de señal por acá 😅 ¿Me repites porfa qué te provoca pedir?",
+          confirmedOrder: null,
+          tokenStats: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    let confirmedOrder = null;
+    let cleanReply = fullText;
+
+    const orderMatch = fullText.match(/\|\|ORDEN:(\{[\s\S]*?\})\|\|/);
+    if (orderMatch) {
+      cleanReply = fullText.replace(orderMatch.at(0), "").trim();
+      try {
+        confirmedOrder = JSON.parse(orderMatch.at(1));
+      } catch {
+        confirmedOrder = null;
       }
     }
 
     return new Response(
-      JSON.stringify({ reply: "Servicio temporalmente ocupado. Intenta de nuevo.", confirmedOrder: null }),
+      JSON.stringify({ reply: cleanReply, confirmedOrder, tokenStats }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   } catch (error) {
     return new Response(
-      JSON.stringify({ reply: "Error interno: " + error.message, confirmedOrder: null }),
+      JSON.stringify({ reply: "Dame un segundo porfa, ¿me repites tu mensaje?", confirmedOrder: null, tokenStats: null }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   }
