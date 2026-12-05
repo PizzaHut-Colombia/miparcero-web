@@ -159,7 +159,7 @@ Responde SIEMPRE en JSON puro:
           Authorization: "Bearer " + groqKey.trim(),
         },
         body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
+          model: "meta-llama/llama-4-scout-17b-16e-instruct",
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: userText || "Hola" },
