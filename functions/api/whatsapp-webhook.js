@@ -31,8 +31,10 @@ export async function onRequestPost(context) {
     const userText = messageObj.text?.body || messageObj.image?.caption || "";
     const imageId = messageObj.image?.id || null;
 
-    // Cargar llaves desde Cloudflare
-    const sbUrl = context.env.VITE_SUPABASE_URL;
+    // Cargar llaves desde Cloudflare y limpiar /rest/v1 o barra final si existieran
+    const sbUrl = (context.env.VITE_SUPABASE_URL || "")
+      .replace(/\/rest\/v1\/?$/, "")
+      .replace(/\/$/, "");
     const sbServiceKey = context.env.SUPABASE_SERVICE_ROLE_KEY;
     const waToken = context.env.WHATSAPP_ACCESS_TOKEN;
     const phoneNumberId = value?.metadata?.phone_number_id || context.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -53,17 +55,19 @@ export async function onRequestPost(context) {
       fetch(`${sbUrl}/rest/v1/obra_materiales?select=*`, { headers: sbHeaders }),
     ]);
 
-    if (!teamRes.ok) console.error("ERROR_SB_EQUIPO:", await teamRes.text());
-
+    // Leer cada respuesta JSON una sola vez y registrar si hubo error
     const teamData = await teamRes.json();
+    if (!teamRes.ok) console.error("ERROR_SB_EQUIPO:", teamData);
+
     const fases = await fasesRes.json();
     const materiales = await matRes.json();
-    const member = teamData?.at(0);
+    const member = Array.isArray(teamData) ? teamData.at(0) : null;
 
     // Definir identidad y permisos según si está registrado en obra_equipo
     const senderName = member ? member.name : value?.contacts?.at(0)?.profile?.name || "Cliente Nuevo";
     const senderRole = member ? `${member.role} (${member.specialty})` : "Cliente / Prospecto";
     const permiso = member ? member.permiso : "cliente";
+
     // 3. DESCARGA DE IMAGEN: Si el mensaje trae foto, bajarla desde Meta y pasarla a Base64
     let imageBase64 = null;
     let imageMime = "image/jpeg";
