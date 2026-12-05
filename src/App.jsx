@@ -4,6 +4,7 @@ import CatalogDemoPage from "./pages/CatalogDemoPage";
 import CrmDemoPage from "./pages/CrmDemoPage";
 import AiAssistantDemoPage from "./pages/AiAssistantDemoPage";
 import QuoteGeneratorDemoPage from "./pages/QuoteGeneratorDemoPage";
+import ConstructionDashboardPage from "./pages/ConstructionDashboardPage";
 
 export default function App() {
   return (
@@ -14,6 +15,7 @@ export default function App() {
         <Route path="/demo/crm" element={<CrmDemoPage />} />
         <Route path="/demo/asistente" element={<AiAssistantDemoPage />} />
         <Route path="/demo/cotizador" element={<QuoteGeneratorDemoPage />} />
+        <Route path="/demo/obra" element={<ConstructionDashboardPage />} />
       </Routes>
     </BrowserRouter>
   );
