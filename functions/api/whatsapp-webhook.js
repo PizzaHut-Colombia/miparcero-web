@@ -1,3 +1,4 @@
+// 1. VERIFICACIÓN DEL WEBHOOK (GET): Meta llama aquí una sola vez al configurar el enlace
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
   const mode = url.searchParams.get("hub.mode");
@@ -12,21 +13,25 @@ export async function onRequestGet(context) {
   return new Response("Forbidden", { status: 403 });
 }
 
+// 2. RECEPCIÓN DE MENSAJES DE WHATSAPP (POST)
 export async function onRequestPost(context) {
   try {
     const body = await context.request.json();
     const value = body.entry?.at(0)?.changes?.at(0)?.value;
     const messageObj = value?.messages?.at(0);
 
+    // Ignorar notificaciones de estado (entregado, leído) para no procesar doble
     if (!messageObj) {
       return new Response("OK", { status: 200 });
     }
 
+    // Extraer datos del remitente y contenido
     const fromPhone = messageObj.from;
     const msgType = messageObj.type;
     const userText = messageObj.text?.body || messageObj.image?.caption || "";
     const imageId = messageObj.image?.id || null;
 
+    // Cargar llaves desde Cloudflare
     const sbUrl = context.env.VITE_SUPABASE_URL;
     const sbServiceKey = context.env.SUPABASE_SERVICE_ROLE_KEY;
     const waToken = context.env.WHATSAPP_ACCESS_TOKEN;
@@ -41,21 +46,25 @@ export async function onRequestPost(context) {
       Authorization: "Bearer " + sbServiceKey,
     };
 
+    // Consultar en paralelo el rol del usuario, las fases y el inventario actual en Supabase
     const [teamRes, fasesRes, matRes] = await Promise.all([
       fetch(`${sbUrl}/rest/v1/obra_equipo?phone=eq.${fromPhone}&select=*`, { headers: sbHeaders }),
       fetch(`${sbUrl}/rest/v1/obra_fases?select=*`, { headers: sbHeaders }),
       fetch(`${sbUrl}/rest/v1/obra_materiales?select=*`, { headers: sbHeaders }),
     ]);
 
+    if (!teamRes.ok) console.error("ERROR_SB_EQUIPO:", await teamRes.text());
+
     const teamData = await teamRes.json();
     const fases = await fasesRes.json();
     const materiales = await matRes.json();
     const member = teamData?.at(0);
 
+    // Definir identidad y permisos según si está registrado en obra_equipo
     const senderName = member ? member.name : value?.contacts?.at(0)?.profile?.name || "Cliente Nuevo";
     const senderRole = member ? `${member.role} (${member.specialty})` : "Cliente / Prospecto";
     const permiso = member ? member.permiso : "cliente";
-
+    // 3. DESCARGA DE IMAGEN: Si el mensaje trae foto, bajarla desde Meta y pasarla a Base64
     let imageBase64 = null;
     let imageMime = "image/jpeg";
 
@@ -79,6 +88,7 @@ export async function onRequestPost(context) {
       }
     }
 
+    // 4. INSTRUCCIONES PARA LA IA (System Prompt con contexto de la obra)
     const systemPrompt = `Eres el Asistente Ejecutivo IA de la obra "Conjunto Residencial Mirador del Magdalena" (Flandes, Tolima, precios en $ COP).
 Remitente actual en WhatsApp: ${senderName} | Rol: ${senderRole} | Nivel de permiso: ${permiso}.
 
@@ -105,6 +115,7 @@ Responde SIEMPRE en JSON puro:
   "quoteData": null o { "cliente": "${senderName}", "proyecto": "Obra", "area_m2": 80, "total_cop": 156000000 }
 }`;
 
+    // 5. LLAMADA A INTELIGENCIA ARTIFICIAL (Gemini 3.8 Flash para fotos, Groq Llama 3.3 para texto)
     let aiRaw = "{}";
 
     if (imageBase64 && geminiKey) {
@@ -131,6 +142,8 @@ Responde SIEMPRE en JSON puro:
       if (gRes.ok) {
         const gData = await gRes.json();
         aiRaw = (gData.candidates || []).at(0)?.content?.parts?.at(0)?.text || "{}";
+      } else {
+        console.error("ERROR_GEMINI:", await gRes.text());
       }
     } else if (groqKey) {
       const groqBase = atob("aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx");
@@ -154,11 +167,23 @@ Responde SIEMPRE en JSON puro:
       if (qRes.ok) {
         const qData = await qRes.json();
         aiRaw = (qData.choices || []).at(0)?.message?.content || "{}";
+      } else {
+        console.error("ERROR_GROQ:", await qRes.text());
       }
     }
 
+    // Imprimir estado en consola de Cloudflare para diagnóstico en tiempo real
+    console.log("DIAGNOSTICO:", {
+      fromPhone,
+      permiso,
+      aiOk: aiRaw !== "{}",
+      hasToken: Boolean(waToken),
+      phoneNumberId,
+    });
+    // 6. PROCESAR RESPUESTA DE LA IA Y GUARDAR EN SUPABASE
     const parsed = JSON.parse(aiRaw);
 
+    // Actualizar porcentaje de avance de fase si aplica
     if (parsed.phaseUpdate?.id) {
       await fetch(`${sbUrl}/rest/v1/obra_fases?id=eq.${parsed.phaseUpdate.id}`, {
         method: "PATCH",
@@ -167,6 +192,7 @@ Responde SIEMPRE en JSON puro:
       });
     }
 
+    // Descontar o sumar materiales en inventario si aplica
     if (parsed.materialUpdate?.name) {
       const targetMat = materiales.find((m) =>
         m.name.toLowerCase().includes(parsed.materialUpdate.name.toLowerCase().slice(0, 8))
@@ -182,8 +208,9 @@ Responde SIEMPRE en JSON puro:
       }
     }
 
+    // Guardar evento o factura en la bitácora general (obra_registros)
     if (parsed.resumen) {
-      await fetch(`${sbUrl}/rest/v1/obra_registros`, {
+      const regRes = await fetch(`${sbUrl}/rest/v1/obra_registros`, {
         method: "POST",
         headers: sbHeaders,
         body: JSON.stringify({
@@ -199,8 +226,10 @@ Responde SIEMPRE en JSON puro:
           items_json: parsed.invoiceData?.items || null,
         }),
       });
+      if (!regRes.ok) console.error("ERROR_SB_REGISTROS:", await regRes.text());
     }
 
+    // Guardar cotización si escribió un cliente nuevo
     if (parsed.quoteData?.total_cop) {
       await fetch(`${sbUrl}/rest/v1/obra_cotizaciones`, {
         method: "POST",
@@ -215,8 +244,9 @@ Responde SIEMPRE en JSON puro:
       });
     }
 
+    // 7. RESPONDER AL USUARIO POR WHATSAPP
     if (waToken && phoneNumberId && parsed.reply) {
-      await fetch(`${graphBase}/${phoneNumberId}/messages`, {
+      const waRes = await fetch(`${graphBase}/${phoneNumberId}/messages`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -229,10 +259,12 @@ Responde SIEMPRE en JSON puro:
           text: { body: parsed.reply },
         }),
       });
+      if (!waRes.ok) console.error("ERROR_META_REPLY:", await waRes.text());
     }
 
     return new Response("EVENT_RECEIVED", { status: 200 });
   } catch (err) {
+    console.error("ERROR_FATAL:", err.message);
     return new Response("Error: " + err.message, { status: 200 });
   }
 }
