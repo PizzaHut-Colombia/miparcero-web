@@ -1,4 +1,4 @@
-// 1. VERIFICACIÓN DEL WEBHOOK (GET): Meta llama aquí una sola vez al configurar el enlace
+// 1. VERIFICACIÓN DEL WEBHOOK (GET): Meta valida el enlace una sola vez
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
   const mode = url.searchParams.get("hub.mode");
@@ -13,25 +13,38 @@ export async function onRequestGet(context) {
   return new Response("Forbidden", { status: 403 });
 }
 
-// 2. RECEPCIÓN DE MENSAJES DE WHATSAPP (POST)
+// 2. RECEPCIÓN DE MENSAJES (POST): Responde 200 OK inmediato y procesa en segundo plano
 export async function onRequestPost(context) {
   try {
     const body = await context.request.json();
     const value = body.entry?.at(0)?.changes?.at(0)?.value;
     const messageObj = value?.messages?.at(0);
 
-    // Ignorar notificaciones de estado (entregado, leído) para no procesar doble
+    // Ignorar estados de lectura/entrega
     if (!messageObj) {
       return new Response("OK", { status: 200 });
     }
 
-    // Extraer datos del remitente y contenido
+    // Ejecutar IA y Supabase en segundo plano para evitar timeouts y bucles de Meta
+    context.waitUntil(procesarMensajeEnSegundoPlano(context, value, messageObj));
+
+    return new Response("EVENT_RECEIVED", { status: 200 });
+  } catch (err) {
+    console.error("ERROR_RECEPCION:", err.message);
+    return new Response("OK", { status: 200 });
+  }
+}
+
+// 3. PROCESAMIENTO EN SEGUNDO PLANO (Deduplicación + Supabase + IA + Respuesta)
+async function procesarMensajeEnSegundoPlano(context, value, messageObj) {
+  try {
+    const messageId = messageObj.id;
     const fromPhone = messageObj.from;
     const msgType = messageObj.type;
     const userText = messageObj.text?.body || messageObj.image?.caption || "";
     const imageId = messageObj.image?.id || null;
 
-    // Cargar llaves desde Cloudflare y limpiar /rest/v1 o barra final si existieran
+    // Cargar llaves desde Cloudflare y limpiar URL de Supabase
     const sbUrl = (context.env.VITE_SUPABASE_URL || "")
       .replace(/\/rest\/v1\/?$/, "")
       .replace(/\/$/, "");
@@ -48,27 +61,35 @@ export async function onRequestPost(context) {
       Authorization: "Bearer " + sbServiceKey,
     };
 
-    // Consultar en paralelo el rol del usuario, las fases y el inventario actual en Supabase
+    // Candado anti-duplicados: Si este ID de WhatsApp ya existe en Supabase, detener aquí
+    if (messageId) {
+      const dupCheck = await fetch(
+        `${sbUrl}/rest/v1/obra_registros?wa_message_id=eq.${encodeURIComponent(messageId)}&select=id`,
+        { headers: sbHeaders }
+      );
+      const dupData = await dupCheck.json();
+      if (Array.isArray(dupData) && dupData.length > 0) {
+        console.log("DUPLICADO_BLOQUEADO:", messageId);
+        return;
+      }
+    }
+
+    // Consultar usuario, fases e inventario actual en Supabase
     const [teamRes, fasesRes, matRes] = await Promise.all([
       fetch(`${sbUrl}/rest/v1/obra_equipo?phone=eq.${fromPhone}&select=*`, { headers: sbHeaders }),
       fetch(`${sbUrl}/rest/v1/obra_fases?select=*`, { headers: sbHeaders }),
       fetch(`${sbUrl}/rest/v1/obra_materiales?select=*`, { headers: sbHeaders }),
     ]);
 
-    // Leer cada respuesta JSON una sola vez y registrar si hubo error
     const teamData = await teamRes.json();
-    if (!teamRes.ok) console.error("ERROR_SB_EQUIPO:", teamData);
-
     const fases = await fasesRes.json();
     const materiales = await matRes.json();
     const member = Array.isArray(teamData) ? teamData.at(0) : null;
 
-    // Definir identidad y permisos según si está registrado en obra_equipo
     const senderName = member ? member.name : value?.contacts?.at(0)?.profile?.name || "Cliente Nuevo";
     const senderRole = member ? `${member.role} (${member.specialty})` : "Cliente / Prospecto";
     const permiso = member ? member.permiso : "cliente";
-
-    // 3. DESCARGA DE IMAGEN: Si el mensaje trae foto, bajarla desde Meta y pasarla a Base64
+    // 4. DESCARGA DE IMAGEN DESDE META (Si aplica)
     let imageBase64 = null;
     let imageMime = "image/jpeg";
 
@@ -92,7 +113,7 @@ export async function onRequestPost(context) {
       }
     }
 
-    // 4. INSTRUCCIONES PARA LA IA (System Prompt con contexto de la obra)
+    // 5. REGLAS DE NEGOCIO Y AUDITORÍA PARA LA IA
     const systemPrompt = `Eres el Asistente Ejecutivo IA de la obra "Conjunto Residencial Mirador del Magdalena" (Flandes, Tolima, precios en $ COP).
 Remitente actual en WhatsApp: ${senderName} | Rol: ${senderRole} | Nivel de permiso: ${permiso}.
 
@@ -104,7 +125,7 @@ REGLAS SEGÚN PERMISO Y CONTENIDO:
 1. Si permiso es "inversionista": solo informa avances generales sin revelar costos internos ni permitir cambios.
 2. Si permiso es "cliente": cotiza obra nueva ($1.950.000 COP/m²) o remodelación ($980.000 COP/m²), pide área en m² y datos de contacto, y devuelve "quoteData".
 3. Si permiso es "ingeniero", "maestro" o "submaestro":
-   - Si envía IMAGEN: verifica si es factura/remisión de compra. Si NO es factura, explica qué ves y pide foto clara. Si SÍ es factura, extrae proveedor, número, ítems y calcula el precio unitario exacto (subtotal / cantidad). Compara contra unit_cost del inventario y marca alerta si subió >5%.
+   - Si envía IMAGEN: verifica si es factura/remisión de compra. Si NO es factura, explica qué ves y pide foto clara. Si SÍ es factura, extrae proveedor, número, ítems y calcula el precio unitario exacto (subtotal / cantidad). Compara contra unit_cost del inventario y marca alerta si subió >5% o hay discrepancias.
    - Si reporta avance de fase, uso de material, pedido nuevo o jornada de cuadrilla, devuelve las actualizaciones exactas.
 
 Responde SIEMPRE en JSON puro:
@@ -112,15 +133,16 @@ Responde SIEMPRE en JSON puro:
   "reply": "Respuesta natural y clara para WhatsApp",
   "tipoRegistro": "avance|factura|pedido|nomina|cotizacion|consulta",
   "resumen": "Resumen corto de 1 línea para bitácora o null",
-  "alerta": "Texto de alerta si hay sobrecosto o stock bajo, o null",
+  "alerta": "Texto de alerta si hay sobrecosto o discrepancia, o null",
   "phaseUpdate": null o { "id": "cimentacion|estructura|mamposteria|acabados", "progress": 90 },
   "materialUpdate": null o { "name": "Cemento Gris 50kg", "usedDelta": 10, "orderedDelta": 0 },
   "invoiceData": null o { "supplier": "Proveedor", "invoiceNumber": "FAC-01", "total": 500000, "items": [{"name":"Item","qty":10,"unitPrice":50000,"subtotal":500000}] },
   "quoteData": null o { "cliente": "${senderName}", "proyecto": "Obra", "area_m2": 80, "total_cop": 156000000 }
 }`;
 
-    // 5. LLAMADA A INTELIGENCIA ARTIFICIAL (Gemini 3.8 Flash para fotos, Groq Llama 3.3 para texto)
+    // 6. LLAMADA A MODELOS DE IA Y CONTEO DE TOKENS
     let aiRaw = "{}";
+    let tokensUsados = 0;
 
     if (imageBase64 && geminiKey) {
       const geminiUrl = atob(
@@ -146,6 +168,7 @@ Responde SIEMPRE en JSON puro:
       if (gRes.ok) {
         const gData = await gRes.json();
         aiRaw = (gData.candidates || []).at(0)?.content?.parts?.at(0)?.text || "{}";
+        tokensUsados = gData.usageMetadata?.totalTokenCount || 0;
       } else {
         console.error("ERROR_GEMINI:", await gRes.text());
       }
@@ -171,23 +194,16 @@ Responde SIEMPRE en JSON puro:
       if (qRes.ok) {
         const qData = await qRes.json();
         aiRaw = (qData.choices || []).at(0)?.message?.content || "{}";
+        tokensUsados = qData.usage?.total_tokens || 0;
       } else {
         console.error("ERROR_GROQ:", await qRes.text());
       }
     }
 
-    // Imprimir estado en consola de Cloudflare para diagnóstico en tiempo real
-    console.log("DIAGNOSTICO:", {
-      fromPhone,
-      permiso,
-      aiOk: aiRaw !== "{}",
-      hasToken: Boolean(waToken),
-      phoneNumberId,
-    });
-    // 6. PROCESAR RESPUESTA DE LA IA Y GUARDAR EN SUPABASE
+    console.log("PROCESADO_OK:", { messageId, fromPhone, permiso, tokensUsados });
+    // 7. ACTUALIZAR BASE DE DATOS Y RESPONDER POR WHATSAPP
     const parsed = JSON.parse(aiRaw);
 
-    // Actualizar porcentaje de avance de fase si aplica
     if (parsed.phaseUpdate?.id) {
       await fetch(`${sbUrl}/rest/v1/obra_fases?id=eq.${parsed.phaseUpdate.id}`, {
         method: "PATCH",
@@ -196,7 +212,6 @@ Responde SIEMPRE en JSON puro:
       });
     }
 
-    // Descontar o sumar materiales en inventario si aplica
     if (parsed.materialUpdate?.name) {
       const targetMat = materiales.find((m) =>
         m.name.toLowerCase().includes(parsed.materialUpdate.name.toLowerCase().slice(0, 8))
@@ -212,12 +227,12 @@ Responde SIEMPRE en JSON puro:
       }
     }
 
-    // Guardar evento o factura en la bitácora general (obra_registros)
     if (parsed.resumen) {
       const regRes = await fetch(`${sbUrl}/rest/v1/obra_registros`, {
         method: "POST",
         headers: sbHeaders,
         body: JSON.stringify({
+          wa_message_id: messageId,
           tipo: parsed.tipoRegistro || "avance",
           autor: senderName,
           rol: senderRole,
@@ -233,7 +248,6 @@ Responde SIEMPRE en JSON puro:
       if (!regRes.ok) console.error("ERROR_SB_REGISTROS:", await regRes.text());
     }
 
-    // Guardar cotización si escribió un cliente nuevo
     if (parsed.quoteData?.total_cop) {
       await fetch(`${sbUrl}/rest/v1/obra_cotizaciones`, {
         method: "POST",
@@ -248,7 +262,6 @@ Responde SIEMPRE en JSON puro:
       });
     }
 
-    // 7. RESPONDER AL USUARIO POR WHATSAPP
     if (waToken && phoneNumberId && parsed.reply) {
       const waRes = await fetch(`${graphBase}/${phoneNumberId}/messages`, {
         method: "POST",
@@ -265,10 +278,7 @@ Responde SIEMPRE en JSON puro:
       });
       if (!waRes.ok) console.error("ERROR_META_REPLY:", await waRes.text());
     }
-
-    return new Response("EVENT_RECEIVED", { status: 200 });
   } catch (err) {
-    console.error("ERROR_FATAL:", err.message);
-    return new Response("Error: " + err.message, { status: 200 });
+    console.error("ERROR_SEGUNDO_PLANO:", err.message);
   }
 }
