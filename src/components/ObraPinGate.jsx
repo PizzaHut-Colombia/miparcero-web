@@ -1,18 +1,39 @@
 import { useState } from "react";
-import { Lock, ShieldCheck, HardHat } from "lucide-react";
+import { Lock, ShieldCheck, HardHat, Loader2 } from "lucide-react";
 
 export default function ObraPinGate({ onUnlock }) {
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (pin === "2026") {
-      onUnlock("ingeniero");
-    } else if (pin === "1111") {
-      onUnlock("inversionista");
-    } else {
-      setError("PIN incorrecto. Usa 2026 (Ingeniero) o 1111 (Socio/Inversionista).");
+    const cleanPin = pin.trim();
+    if (!cleanPin) return setError("Ingresa tu PIN de acceso.");
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch("/api/obra-admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: cleanPin, action: "login" }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.ok) {
+        setError(data.error || "PIN incorrecto o usuario inactivo.");
+        setLoading(false);
+        return;
+      }
+
+      // Guardamos el PIN en sesión en memoria para autenticar acciones de escritura
+      onUnlock({ ...data.user, pin: cleanPin });
+    } catch (err) {
+      setError("Error de conexión con el servidor de autenticación.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -54,15 +75,23 @@ export default function ObraPinGate({ onUnlock }) {
 
           <button
             type="submit"
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 py-3 text-xs font-extrabold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110"
+            disabled={loading}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 py-3 text-xs font-extrabold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:opacity-60"
           >
-            <ShieldCheck className="h-4 w-4" /> Desbloquear Tablero en Vivo
+            {loading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <ShieldCheck className="h-4 w-4" />
+            )}
+            {loading ? "Verificando credenciales..." : "Desbloquear Tablero en Vivo"}
           </button>
         </form>
 
-        <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
-          <p>• PIN <strong>2026</strong>: Dirección de Obra (Costos, Facturas, Inventario y Equipo)</p>
-          <p className="mt-1">• PIN <strong>1111</strong>: Socio / Inversionista (Avance físico sin costos internos)</p>
+        <div className="mt-5 space-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] text-zinc-400">
+          <p>• <strong>SuperAdmin:</strong> Multi-obra, ingenieros activos y auditoría global</p>
+          <p>• <strong>Ingeniero:</strong> Presupuesto, costos, contratos, jornales, XML y equipo</p>
+          <p>• <strong>Inversionista:</strong> Avance físico y ejecución macro</p>
+          <p>• <strong>Maestro:</strong> Stock físico en cantidades y asistencia de cuadrilla</p>
         </div>
       </div>
     </div>
